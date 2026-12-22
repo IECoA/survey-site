@@ -27,6 +27,28 @@ function escapeHtml(str) {
     .replaceAll("'", '&#39;');
 }
 
+function shuffleArray(items) {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function serializeQ2Answer(chips, customText) {
+  const cleanChips = Array.isArray(chips) ? chips.filter(Boolean) : [];
+  const custom = String(customText ?? '').trim();
+  const parts = [];
+  if (cleanChips.length > 0) {
+    parts.push(cleanChips.join('; '));
+  }
+  if (custom) {
+    parts.push(`свой: ${custom}`);
+  }
+  return parts.join(' | ');
+}
+
 function preloadImage(src) {
   if (imageCache.has(src)) return imageCache.get(src);
   const promise = new Promise((resolve) => {
@@ -95,6 +117,9 @@ function loadInitialState() {
       displayOrder: null,
       cohort: '',
       q2ElapsedMs: 0,
+      q2ChipOrder: shuffleArray(SURVEY_CONFIG.q2EmotionChips),
+      q2Chips: [],
+      q2CustomText: '',
       q2Answer: '',
       browseIndex: 0,
       viewedIds: [],
@@ -111,10 +136,15 @@ function loadInitialState() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && parsed.sessionId) {
-        // Never re-run the 8-second reveal on reload
+        // Never re-run the 6-second reveal on reload
         if (parsed.step === 'q2_reveal') {
           parsed.step = 'q2_ask';
         }
+        if (!Array.isArray(parsed.q2ChipOrder) || parsed.q2ChipOrder.length !== SURVEY_CONFIG.q2EmotionChips.length) {
+          parsed.q2ChipOrder = shuffleArray(SURVEY_CONFIG.q2EmotionChips);
+        }
+        if (!Array.isArray(parsed.q2Chips)) parsed.q2Chips = [];
+        if (typeof parsed.q2CustomText !== 'string') parsed.q2CustomText = '';
         if (forceDesktop) {
           parsed.desktopBypassed = true;
           parsed.deviceType = 'desktop_fallback';
@@ -147,6 +177,9 @@ function loadInitialState() {
         : null,
     cohort: '',
     q2ElapsedMs: 0,
+    q2ChipOrder: shuffleArray(SURVEY_CONFIG.q2EmotionChips),
+    q2Chips: [],
+    q2CustomText: '',
     q2Answer: '',
     browseIndex: 0,
     viewedIds: [],
@@ -164,7 +197,9 @@ const state = loadInitialState();
 const ui = {
   copied: false,
   startingQ2: false,
+  q2LimitNotice: false,
   q3LimitNotice: false,
+  q5LimitNotice: false,
   submitting: false,
   submitError: '',
   modal: null, // { variantId, displayNum, mode: 'q3' | 'q4' | 'q5' | 'view' }
@@ -254,7 +289,9 @@ function scrollToTop() {
 function setStep(nextStep) {
   stopRevealTimer();
   state.step = nextStep;
+  ui.q2LimitNotice = false;
   ui.q3LimitNotice = false;
+  ui.q5LimitNotice = false;
   ui.submitError = '';
   saveDraft();
   render();
@@ -334,6 +371,25 @@ function findNextUnviewedIndex() {
   return -1;
 }
 
+function isQ2Valid() {
+  return state.q2Chips.length >= 1 || state.q2CustomText.trim().length >= 2;
+}
+
+function toggleQ2Chip(label) {
+  const idx = state.q2Chips.indexOf(label);
+  if (idx >= 0) {
+    state.q2Chips.splice(idx, 1);
+    ui.q2LimitNotice = false;
+  } else if (state.q2Chips.length < 2) {
+    state.q2Chips.push(label);
+    ui.q2LimitNotice = false;
+  } else {
+    ui.q2LimitNotice = true;
+  }
+  state.q2Answer = serializeQ2Answer(state.q2Chips, state.q2CustomText);
+  saveDraft();
+}
+
 function toggleQ3(variantId) {
   const idx = state.q3Top2.indexOf(variantId);
   if (idx >= 0) {
@@ -362,11 +418,12 @@ function toggleQ5Similar(variantId) {
   const idx = state.q5SimilarPair.indexOf(variantId);
   if (idx >= 0) {
     state.q5SimilarPair.splice(idx, 1);
+    ui.q5LimitNotice = false;
   } else if (state.q5SimilarPair.length < 2) {
     state.q5SimilarPair.push(variantId);
+    ui.q5LimitNotice = false;
   } else {
-    // Replace the older second choice smoothly so picking a pair feels effortless
-    state.q5SimilarPair = [state.q5SimilarPair[0], variantId];
+    ui.q5LimitNotice = true;
   }
   saveDraft();
 }
@@ -392,7 +449,7 @@ async function submitSurvey() {
     displayOrder: state.displayOrder,
     firstScreenId: state.displayOrder[0],
     q2ElapsedMs: state.q2ElapsedMs,
-    q2Answer: state.q2Answer.trim(),
+    q2Answer: serializeQ2Answer(state.q2Chips, state.q2CustomText) || state.q2Answer.trim(),
     q3Top2: [...state.q3Top2],
     q3Top2DisplayNums: state.q3Top2.map(getDisplayNum),
     q4Bottom1: state.q4Bottom1,
@@ -585,7 +642,20 @@ function renderQ2RevealStep() {
 
 function renderQ2AskStep() {
   const { q2Ask } = SURVEY_CONFIG.copy;
-  const valid = state.q2Answer.trim().length >= 2;
+  const valid = isQ2Valid();
+  const chipsHtml = state.q2ChipOrder
+    .map((label) => {
+      const selected = state.q2Chips.includes(label);
+      return `
+        <button
+          type="button"
+          class="emotion-chip ${selected ? 'selected' : ''}"
+          data-q2-chip="${escapeHtml(label)}"
+          aria-pressed="${selected}"
+        >${escapeHtml(label)}</button>
+      `;
+    })
+    .join('');
 
   return `
     <main class="step-page">
@@ -595,14 +665,22 @@ function renderQ2AskStep() {
       </div>
       <h1 class="step-title">${escapeHtml(q2Ask.title)}</h1>
       <p class="step-hint">${escapeHtml(q2Ask.hint)}</p>
+      <div class="emotion-chips" role="group" aria-label="${escapeHtml(q2Ask.title)}">
+        ${chipsHtml}
+      </div>
+      ${
+        ui.q2LimitNotice
+          ? `<div class="notice-banner warn" role="status" aria-live="polite">${escapeHtml(q2Ask.limitNotice)}</div>`
+          : ''
+      }
       <input
-        id="input-q2"
+        id="input-q2-custom"
         type="text"
         class="text-input"
-        maxlength="160"
+        maxlength="120"
         autocomplete="off"
         placeholder="${escapeHtml(q2Ask.placeholder)}"
-        value="${escapeHtml(state.q2Answer)}"
+        value="${escapeHtml(state.q2CustomText)}"
       />
       <div style="margin-top: auto; padding-top: 24px;">
         <button type="button" class="btn btn-primary" id="btn-q2-next" ${valid ? '' : 'disabled'}>
@@ -654,6 +732,10 @@ function renderBrowseStep() {
   return `
     <div class="browse-shell">
       <header class="browse-header">
+        <div class="step-meta">
+          <span class="step-label">${escapeHtml(browse.stepLabel)}</span>
+          ${renderProgressDots(3)}
+        </div>
         <div class="browse-header-top">
           <h1 class="browse-title">${escapeHtml(browse.title)}</h1>
           <span class="browse-counter ${doneAll ? 'complete' : ''}">
@@ -716,22 +798,27 @@ function renderVariantCards(mode) {
 
       let selected = false;
       let disabledTop = false;
-      let footerText = `Вариант ${displayNum}`;
+      let labelMain = compact ? `№ ${displayNum}` : `Вариант ${displayNum}`;
+      let statusHtml = '';
 
       if (mode === 'q3') {
         selected = isTop;
-        footerText = selected ? 'Выбран ✓' : `Вариант ${displayNum}`;
+        if (selected) {
+          statusHtml = '<span class="card-status-tag top-selected">Выбран ✓</span>';
+        }
       } else if (mode === 'q4') {
         selected = isWeak;
         disabledTop = isTop;
-        footerText = selected
-          ? 'Слабый ✓'
-          : disabledTop
-            ? q4.topBadge
-            : `Вариант ${displayNum}`;
+        if (selected) {
+          statusHtml = '<span class="card-status-tag weak-selected">Слабый ✓</span>';
+        } else if (disabledTop) {
+          statusHtml = `<span class="card-status-tag muted-top">${escapeHtml(q4.topBadge)}</span>`;
+        }
       } else if (mode === 'q5') {
         selected = isSim;
-        footerText = selected ? 'Похожий ✓' : `№ ${displayNum}`;
+        if (selected) {
+          statusHtml = '<span class="card-status-tag sim-selected">Пара ✓</span>';
+        }
       }
 
       const cardClasses = [
@@ -744,17 +831,18 @@ function renderVariantCards(mode) {
         .join(' ');
 
       const zoomBtnContent = compact
-        ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`
+        ? `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`
         : escapeHtml(q3.zoomLabel);
 
       return `
         <div class="${cardClasses}">
           <button
             type="button"
-            class="variant-card-hit"
+            class="variant-thumb-btn"
             data-pick-mode="${mode}"
             data-variant-id="${escapeHtml(id)}"
             ${disabledTop ? 'disabled' : ''}
+            aria-label="Выбрать вариант ${displayNum}"
             aria-pressed="${selected}"
           >
             <div class="variant-thumb-wrap">
@@ -764,20 +852,28 @@ function renderVariantCards(mode) {
                 alt="Вариант ${displayNum}"
                 loading="lazy"
               />
-              <span class="card-badge-num">${displayNum}</span>
-              ${disabledTop ? `<span class="card-top-pill">${escapeHtml(q4.topBadge)}</span>` : ''}
-            </div>
-            <div class="card-footer-strip">
-              <span>${escapeHtml(footerText)}</span>
             </div>
           </button>
-          <button
-            type="button"
-            class="card-zoom-btn"
-            data-zoom-id="${escapeHtml(id)}"
-            data-zoom-mode="${mode}"
-            aria-label="${escapeHtml(q3.zoomLabel)} вариант ${displayNum}"
-          >${zoomBtnContent}</button>
+          <div class="card-footer-strip">
+            <button
+              type="button"
+              class="card-select-btn"
+              data-pick-mode="${mode}"
+              data-variant-id="${escapeHtml(id)}"
+              ${disabledTop ? 'disabled' : ''}
+              aria-pressed="${selected}"
+            >
+              <span class="card-label-main">${escapeHtml(labelMain)}</span>
+              ${statusHtml}
+            </button>
+            <button
+              type="button"
+              class="card-zoom-btn"
+              data-zoom-id="${escapeHtml(id)}"
+              data-zoom-mode="${mode}"
+              aria-label="${escapeHtml(q3.zoomLabel)} вариант ${displayNum}"
+            >${zoomBtnContent}</button>
+          </div>
         </div>
       `;
     })
@@ -799,15 +895,14 @@ function renderQ3Step() {
       </div>
       <h1 class="step-title">${escapeHtml(q3.title)}</h1>
       <p class="step-hint">${escapeHtml(q3.hint)}</p>
-      ${
-        ui.q3LimitNotice
-          ? `<div class="notice-banner warn">${escapeHtml(q3.limitNotice)}</div>`
-          : ''
-      }
       ${renderVariantCards('q3')}
     </main>
     <footer class="sticky-footer">
-      <div class="footer-status">${escapeHtml(q3.counterPrefix)} ${count} ${escapeHtml(q3.counterOf)}</div>
+      ${
+        ui.q3LimitNotice
+          ? `<div class="footer-notice" role="status" aria-live="polite">${escapeHtml(q3.limitNotice)}</div>`
+          : `<div class="footer-status">${escapeHtml(q3.counterPrefix)} ${count} ${escapeHtml(q3.counterOf)}</div>`
+      }
       <div class="footer-row">
         <button type="button" class="btn btn-secondary" id="btn-q3-back">
           ← ${escapeHtml(q3.backButton)}
@@ -876,6 +971,13 @@ function renderQ5Step() {
     `
     : '';
 
+  let footerNoticeHtml = '';
+  if (ui.q5LimitNotice) {
+    footerNoticeHtml = `<div class="footer-notice" role="status" aria-live="polite">${escapeHtml(q5.limitNotice)}</div>`;
+  } else if (halfPair) {
+    footerNoticeHtml = `<div class="footer-notice" role="status" aria-live="polite">${escapeHtml(q5.similarHalfWarning)}</div>`;
+  }
+
   return `
     <main class="step-page has-sticky-footer">
       <div class="step-meta">
@@ -885,15 +987,10 @@ function renderQ5Step() {
 
       <section class="q5-section">
         <div class="section-heading-row">
-          <h2>${escapeHtml(q5.similarTitle)}</h2>
+          <h1>${escapeHtml(q5.similarTitle)}</h1>
           <span class="optional-tag">${escapeHtml(q5.optionalBadge)}</span>
         </div>
         <p class="step-hint" style="margin-bottom: 12px;">${escapeHtml(q5.similarHint)}</p>
-        ${
-          halfPair
-            ? `<div class="notice-banner warn">${escapeHtml(q5.similarHalfWarning)}</div>`
-            : ''
-        }
         ${renderVariantCards('q5')}
       </section>
 
@@ -929,6 +1026,7 @@ function renderQ5Step() {
     </main>
 
     <footer class="sticky-footer">
+      ${footerNoticeHtml}
       <div class="footer-row">
         <button type="button" class="btn btn-secondary" id="btn-q5-back" ${ui.submitting ? 'disabled' : ''}>
           ← ${escapeHtml(q5.backButton)}
@@ -988,12 +1086,14 @@ function renderModal() {
     `;
   } else if (mode === 'q5') {
     const selected = state.q5SimilarPair.includes(variantId);
+    const full = !selected && state.q5SimilarPair.length >= 2;
     actionBtnHtml = `
       <button
         type="button"
         class="btn ${selected ? 'btn-secondary' : 'btn-primary'}"
         style="width:100%;"
         id="btn-modal-toggle"
+        ${full ? 'disabled' : ''}
       >${escapeHtml(selected ? modal.unselectSimilar : modal.selectSimilar)}</button>
     `;
   }
@@ -1152,19 +1252,28 @@ function bindEvents() {
     skipRevealBtn.addEventListener('click', () => finishReveal());
   }
 
-  // Step 2c: Q2 Ask
-  const q2Input = document.getElementById('input-q2');
-  if (q2Input) {
-    q2Input.addEventListener('input', (e) => {
-      state.q2Answer = e.target.value;
+  // Step 2c: Q2 Ask (chips + optional custom text)
+  document.querySelectorAll('[data-q2-chip]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      toggleQ2Chip(btn.dataset.q2Chip);
+      render();
+    });
+  });
+
+  const q2CustomInput = document.getElementById('input-q2-custom');
+  if (q2CustomInput) {
+    q2CustomInput.addEventListener('input', (e) => {
+      state.q2CustomText = e.target.value;
+      state.q2Answer = serializeQ2Answer(state.q2Chips, state.q2CustomText);
       saveDraft();
       const nextBtn = document.getElementById('btn-q2-next');
       if (nextBtn) {
-        nextBtn.disabled = state.q2Answer.trim().length < 2;
+        nextBtn.disabled = !isQ2Valid();
       }
     });
-    q2Input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && state.q2Answer.trim().length >= 2) {
+    q2CustomInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && isQ2Valid()) {
+        state.browseIndex = 0;
         setStep('browse');
       }
     });
@@ -1173,7 +1282,7 @@ function bindEvents() {
   const q2NextBtn = document.getElementById('btn-q2-next');
   if (q2NextBtn) {
     q2NextBtn.addEventListener('click', () => {
-      if (state.q2Answer.trim().length < 2) return;
+      if (!isQ2Valid()) return;
       state.browseIndex = 0;
       setStep('browse');
     });
