@@ -52,6 +52,12 @@ function getOrCreateSheet(ss, name) {
   return sheet;
 }
 
+function normalizeVariantId(val) {
+  const s = String(val === null || val === undefined ? '' : val).trim();
+  if (!s) return '';
+  return /^\d+$/.test(s) && s.length < 2 ? '0' + s : s;
+}
+
 function ensureRawSheet(ss) {
   const sheet = getOrCreateSheet(ss, RAW_SHEET_NAME);
   if (sheet.getLastRow() === 0) {
@@ -59,6 +65,9 @@ function ensureRawSheet(ss) {
     sheet.getRange(1, 1, 1, RAW_HEADERS.length).setFontWeight('bold');
     sheet.setFrozenRows(1);
   }
+  // Keep leading zeros on single-variant ID columns (J = first_screen_id, O = q4_bottom1)
+  sheet.getRange('J:J').setNumberFormat('@');
+  sheet.getRange('O:O').setNumberFormat('@');
   return sheet;
 }
 
@@ -172,10 +181,13 @@ function doPost(e) {
       String(data.q5Comment || ''),
     ];
 
-    rawSheet.appendRow(row);
+    const nextRow = rawSheet.getLastRow() + 1;
+    rawSheet.getRange(nextRow, 10).setNumberFormat('@');
+    rawSheet.getRange(nextRow, 15).setNumberFormat('@');
+    rawSheet.getRange(nextRow, 1, 1, row.length).setValues([row]);
     rebuildSummary(ss);
 
-    return jsonOutput({ ok: true, row: rawSheet.getLastRow() });
+    return jsonOutput({ ok: true, row: nextRow });
   } catch (err) {
     return jsonOutput({ ok: false, error: String(err) });
   } finally {
@@ -210,22 +222,22 @@ function rebuildSummary(ssArg) {
         cohortId: cohortId,
         cohortLabel: String(r[7] || ''),
         displayOrder: String(r[8] || ''),
-        firstScreenId: String(r[9] || '').trim(),
+        firstScreenId: normalizeVariantId(r[9]),
         q2ElapsedMs: Number(r[10] || 0),
         q2Answer: String(r[11] || '').trim(),
         q3Top2: String(r[12] || '')
           .split(',')
-          .map((s) => s.trim())
+          .map(normalizeVariantId)
           .filter(Boolean),
         q3Top2Display: String(r[13] || '')
           .split(',')
           .map((s) => s.trim())
           .filter(Boolean),
-        q4Bottom1: String(r[14] || '').trim(),
+        q4Bottom1: normalizeVariantId(r[14]),
         q4Bottom1Display: String(r[15] || '').trim(),
         q5SimilarPair: String(r[16] || '')
           .split(',')
-          .map((s) => s.trim())
+          .map(normalizeVariantId)
           .filter(Boolean),
         q5Comment: String(r[18] || '').trim(),
       });
@@ -305,8 +317,8 @@ function rebuildSummary(ssArg) {
   });
   pushRow([''], false);
 
-  // Section 3: Q2 8-Second First Impression grouped by first_screen_id
-  pushRow(['Q2 — 8-SECOND FIRST IMPRESSION ("Что продаёт этот магазин?") BY FIRST SCREEN'], true);
+  // Section 3: Q2 6-Second First Impression grouped by first_screen_id
+  pushRow(['Q2 — 6-SECOND FIRST IMPRESSION ("Какое первое впечатление производит этот магазин?") BY FIRST SCREEN'], true);
   pushRow(['First Screen ID', 'Cohort', 'Viewed (sec)', 'Answer'], true);
   VARIANT_IDS.forEach((id) => {
     records
@@ -371,6 +383,7 @@ function rebuildSummary(ssArg) {
   });
 
   if (padded.length > 0) {
+    summarySheet.getRange(1, 1, padded.length, 1).setNumberFormat('@');
     summarySheet.getRange(1, 1, padded.length, maxCols).setValues(padded);
     boldRows.forEach((rIdx) => {
       summarySheet.getRange(rIdx, 1, 1, maxCols).setFontWeight('bold');
